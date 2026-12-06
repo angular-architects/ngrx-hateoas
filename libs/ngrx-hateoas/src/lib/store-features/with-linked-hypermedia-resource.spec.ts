@@ -35,7 +35,7 @@ const TestStore = signalStore(
 
 const TestStoreWithPropLinkRoot = signalStore(
     { providedIn: 'root' },
-    withProps(() => ({ rootModelProp: signal(initialRootModel) })),
+    withProps(() => ({ rootModelProp: signal<RootModel | undefined>(initialRootModel) })),
     withLinkedHypermediaResource('testModel', initialTestModel, store => store.rootModelProp, 'testModel')
 );
 
@@ -88,6 +88,109 @@ describe('withLinkedHypermediaResource', () => {
 
         httpTestingController.expectNone(() => true);
         expect(store.testModelState.isLoading()).toBeFalse();
+    });
+
+    describe('reactive link changes', () => {
+        let linkedStore: InstanceType<typeof TestStoreWithPropLinkRoot>;
+        const firstHref = '/api/first';
+        const secondHref = '/api/second';
+
+        beforeEach(() => {
+            linkedStore = TestBed.inject(TestStoreWithPropLinkRoot);
+        });
+
+        function select(href: string) {
+            linkedStore.rootModelProp.set({ apiName: 'selected', _links: { testModel: { href } } });
+            TestBed.tick();
+        }
+
+        function expectClearedResource() {
+            expect(linkedStore.testModel()).toBe(initialTestModel);
+            expect(linkedStore.testModelState()).toEqual({
+                url: '', isLoading: false, isLoaded: false, isAvailable: false
+            });
+        }
+
+        for (const [reason, root] of [
+            ['the source is cleared', undefined],
+            ['the source loses the link', initialRootModel],
+        ] as const) {
+            it(`cancels the pending GET when ${reason} and can load the same link again`, () => {
+                select(firstHref);
+                const pending = httpTestingController.expectOne({ method: 'GET', url: firstHref });
+
+                linkedStore.rootModelProp.set(root);
+                TestBed.tick();
+
+                expect(pending.cancelled).toBeTrue();
+                expectClearedResource();
+                select(firstHref);
+                httpTestingController.expectOne(firstHref).flush({ name: 'selected again' });
+                expect(linkedStore.testModel()).toEqual({ name: 'selected again' });
+                httpTestingController.verify();
+            });
+        }
+
+        it('ignores a response received after clearing the source but before processing the signal change', () => {
+            select(firstHref);
+            const pending = httpTestingController.expectOne(firstHref);
+
+            linkedStore.rootModelProp.set(undefined);
+            pending.flush({ name: 'obsolete response' });
+
+            expect(linkedStore.testModel()).toBe(initialTestModel);
+            TestBed.tick();
+            expectClearedResource();
+            httpTestingController.verify();
+        });
+
+        it('cancels the pending GET when the source selects a different link', () => {
+            select(firstHref);
+            const pending = httpTestingController.expectOne(firstHref);
+
+            select(secondHref);
+            expect(pending.cancelled).toBeTrue();
+            httpTestingController.expectOne(secondHref).flush({ name: 'second selection' });
+            expect(linkedStore.testModel()).toEqual({ name: 'second selection' });
+            httpTestingController.verify();
+        });
+
+        it('keeps processing selected links after an HTTP error', () => {
+            select(firstHref);
+            httpTestingController.expectOne(firstHref).flush(null, { status: 503, statusText: 'Unavailable' });
+
+            expect(linkedStore.testModel()).toBe(initialTestModel);
+            expect(linkedStore.testModelState()).toEqual({
+                url: firstHref, isLoading: false, isLoaded: false, isAvailable: true
+            });
+
+            select(secondHref);
+            httpTestingController.expectOne(secondHref).flush({ name: 'second selection' });
+            expect(linkedStore.testModel()).toEqual({ name: 'second selection' });
+
+            linkedStore.rootModelProp.set(undefined);
+            TestBed.tick();
+            expectClearedResource();
+            select(firstHref);
+            httpTestingController.expectOne(firstHref).flush({ name: 'first selection retried' });
+            expect(linkedStore.testModel()).toEqual({ name: 'first selection retried' });
+            httpTestingController.verify();
+        });
+
+        it('cancels a manual reload when the source is cleared', async () => {
+            select(firstHref);
+            httpTestingController.expectOne(firstHref).flush({ name: 'first selection' });
+            const reload = linkedStore.reloadTestModel();
+            const pending = httpTestingController.expectOne(firstHref);
+
+            linkedStore.rootModelProp.set(undefined);
+            TestBed.tick();
+
+            expect(pending.cancelled).toBeTrue();
+            await reload;
+            expectClearedResource();
+            httpTestingController.verify();
+        });
     });
 
     it('loads the linked resource after link in root resource is available or has changed', async () => {
