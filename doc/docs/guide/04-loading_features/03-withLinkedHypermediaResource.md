@@ -3,7 +3,9 @@ sidebar_position: 3
 ---
 
 # withLinkedHypermediaResource
-Creates a resource in the store which loads depending on a signal pointing to a different resource. Each time the linked resource changes the resource will be reloaded automatically.
+Creates a store resource by following a link on another resource supplied by a signal. A new link URL cancels the previous request and loads the newly linked resource. When the signal becomes undefined or the link disappears, the feature cancels the active request and restores the initial resource and state.
+
+If a linked request fails, the resource returns to its initial value, loading ends, and the link remains available. Later link changes continue to load automatically.
 
 ## API
 ```ts
@@ -51,4 +53,4 @@ With this feature the following methods are added to the interface of the store:
 ```ts
 reload<resourceName>(): Promise<void>
 ```
-Reloads the resource from the last used URL.
+Reloads the currently linked URL. A reload rejects if its request fails. If a link change, a cleared selection, or another reload supersedes the request, the cancelled reload resolves without updating the resource.

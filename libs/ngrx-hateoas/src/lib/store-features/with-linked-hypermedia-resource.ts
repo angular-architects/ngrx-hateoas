@@ -1,6 +1,6 @@
-import { Signal, inject } from "@angular/core";
-import { SignalStoreFeature, SignalStoreFeatureResult, StateSignals, patchState, signalStoreFeature, withHooks, withMethods, withState } from "@ngrx/signals";
-import { filter, map, pipe, Subscription, switchMap, tap } from "rxjs";
+import { Signal, computed, inject } from "@angular/core";
+import { SignalStoreFeature, SignalStoreFeatureResult, StateSignals, patchState, signalStoreFeature, withMethods, withState } from "@ngrx/signals";
+import { catchError, EMPTY, filter, finalize, pipe, switchMap, tap } from "rxjs";
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { isValidHref } from "../util/is-valid-href";
 import { RequestService } from "../services/request.service";
@@ -41,6 +41,8 @@ type StoreForResourceLinkRoot<Input extends SignalStoreFeatureResult> = StateSig
 
 type ResourceLinkRootFn<T extends SignalStoreFeatureResult> = (store: StoreForResourceLinkRoot<T>) => Signal<Resource | undefined>
 
+type LinkedResourceLoadRequest = { href: string | undefined; completion?: { resolve: () => void; reject: (error: unknown) => void } };
+
 function getState(store: unknown, stateKey: string): LinkedHypermediaResourceStateProps {
     return (store as Record<string, Signal<LinkedHypermediaResourceStateProps>>)[stateKey]()
 }
@@ -74,7 +76,6 @@ export function withLinkedHypermediaResource<ResourceName extends string, TResou
     const dataKey = `${resourceName}`;
     const stateKey = `${resourceName}State`;
     const reloadMethodName = generateReloadLinkedHypermediaResourceMethodName(resourceName);
-    let linkRoot: Signal<Resource | undefined> | undefined = undefined;
 
     return signalStoreFeature(
         withState({
@@ -86,75 +87,65 @@ export function withLinkedHypermediaResource<ResourceName extends string, TResou
             },
             [dataKey]: initialValue
         }),
-        withMethods((store, requestService = inject(RequestService)) => {
-            let currentRequestSub: Subscription | undefined;
+        withMethods((store, hateoasService = inject(HateoasService), requestService = inject(RequestService)) => {
+            const linkRoot = linkRootFn(store as unknown as StoreForResourceLinkRoot<Input>);
+            const linkedRequest = computed<LinkedResourceLoadRequest>(() => {
+                const root = linkRoot();
+                const href = root === undefined ? undefined : hateoasService.getLink(root, linkMetaName)?.href;
+                return { href: isValidHref(href) ? href : undefined };
+            });
 
-            const reloadMethod = async (): Promise<void> => {
-                if (currentRequestSub) {
-                    currentRequestSub.unsubscribe();
-                    currentRequestSub = undefined;
-                }
-                const currentUrl = getState(store, stateKey).url;
-                if (currentUrl) {
-                    patchState(store, updateState(stateKey, { isLoading: true }));
+            // Link changes, clearing the link and explicit reloads all supersede the active GET.
+            const load = rxMethod<LinkedResourceLoadRequest>(pipe(
+                filter(({ href, completion }) => completion !== undefined || href !== (getState(store, stateKey).url || undefined)),
+                switchMap(({ href, completion }) => {
+                    if (href === undefined) {
+                        patchState(store,
+                            updateData(dataKey, initialValue),
+                            updateState(stateKey, { url: '', isLoading: false, isLoaded: false, isAvailable: false }));
+                        return EMPTY;
+                    }
 
-                    const request = requestService.requestWithObservable<TResource>('GET', currentUrl);
-
-                    return new Promise<void>((resolve, reject) => {
-                        currentRequestSub = request.pipe(tap(response => {
-                            if (!response.body) throw new Error(`Response body is empty for URL: ${currentUrl}`)
-                        })).subscribe({
-                            next: response => {
+                    patchState(store, updateState(stateKey, { url: href, isLoading: true, isAvailable: true }));
+                    return requestService.requestWithObservable<TResource>('GET', href).pipe(
+                        tap(response => {
+                            // The signal may already have changed before its reactive effect cancels this GET.
+                            if (linkedRequest().href !== href) return;
+                            if (response.body) {
                                 patchState(store,
-                                    updateData(dataKey, response.body!),
+                                    updateData(dataKey, response.body),
                                     updateState(stateKey, { isLoading: false, isLoaded: true }));
-                                resolve();
-                            },
-                            error: e => {
+                            } else if (completion) {
+                                throw new Error(`Response body is empty for URL: ${href}`);
+                            } else {
+                                patchState(store, updateState(stateKey, {
+                                    isLoading: false, url: undefined, isAvailable: false, isLoaded: false
+                                }));
+                            }
+                        }),
+                        catchError(error => {
+                            if (linkedRequest().href === href) {
                                 patchState(store,
                                     updateData(dataKey, initialValue),
                                     updateState(stateKey, { isLoading: false, isLoaded: false }));
-                                reject(e);
+                                completion?.reject(error);
                             }
-                        });
-                    });
-                } else {
-                    return Promise.resolve();
+                            return EMPTY;
+                        }),
+                        finalize(() => completion?.resolve())
+                    );
+                })
+            ));
+            load(linkedRequest);
+
+            const reloadMethod = async (): Promise<void> => {
+                const href = linkedRequest().href;
+                if (href && getState(store, stateKey).url === href) {
+                    return new Promise<void>((resolve, reject) => load({ href, completion: { resolve, reject } }));
                 }
             };
 
-            return {
-                [reloadMethodName]: reloadMethod
-            };
-        }),
-        withHooks({
-            onInit(store, hateoasService = inject(HateoasService), requestService = inject(RequestService)) {
-                linkRoot = linkRootFn(store as unknown as StoreForResourceLinkRoot<Input>);
-                // Wire up linked object with state
-                rxMethod<Resource | undefined>(
-                    pipe(
-                        filter(resource => resource !== undefined),
-                        map(resource => hateoasService.getLink(resource, linkMetaName)?.href),
-                        tap(href => {
-                            if (!isValidHref(href)) {
-                                patchState(store,
-                                    updateData(dataKey, initialValue),
-                                    updateState(stateKey, { url: '', isLoading: false, isLoaded: false, isAvailable: false }));
-                            }
-                        }),
-                        filter(href => isValidHref(href)),
-                        map(href => href!),
-                        filter(href => getState(store, stateKey).url !== href),
-                        tap(href => patchState(store, updateState(stateKey, { url: href, isLoading: true, isAvailable: true }))),
-                        switchMap(href => requestService.requestWithObservable<TResource>('GET', href)),
-                        tap(response => response.body ? patchState(store,
-                            updateData(dataKey, response.body),
-                            updateState(stateKey, { isLoading: false, isLoaded: true }))
-                            : patchState(store,
-                                updateState(stateKey, { isLoading: false, url: undefined, isAvailable: false, isLoaded: false })))
-                    )
-                )(linkRoot);
-            },
+            return { [reloadMethodName]: reloadMethod };
         })
     );
 }

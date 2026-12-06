@@ -202,12 +202,7 @@ store.getFlightAsPatchable()
 For:
 
 ```ts
-withLinkedHypermediaResource(
-  'nextFlight',
-  initialFlight,
-  store => store.flight,
-  'next',
-)
+withLinkedHypermediaResource('nextFlight', initialFlight, store => store.flight, 'next')
 ```
 
 the store receives:
@@ -362,17 +357,9 @@ Valid forms:
 ```ts
 withInitialHypermediaResource('flight', initialFlight, '/api/flights/123');
 
-withInitialHypermediaResource(
-  'flight',
-  initialFlight,
-  Promise.resolve('/api/flights/123'),
-);
+withInitialHypermediaResource('flight', initialFlight, Promise.resolve('/api/flights/123'));
 
-withInitialHypermediaResource(
-  'flight',
-  initialFlight,
-  () => inject(FlightUrlService).getInitialUrl(),
-);
+withInitialHypermediaResource('flight', initialFlight, () => inject(FlightUrlService).getInitialUrl());
 ```
 
 Use the resolver form when Angular dependency injection is required to compute
@@ -401,12 +388,7 @@ Example:
 export const FlightStore = signalStore(
   { providedIn: 'root' },
   withHypermediaResource('flight', initialFlight),
-  withLinkedHypermediaResource(
-    'nextFlight',
-    initialFlight,
-    store => store.flight,
-    'next',
-  ),
+  withLinkedHypermediaResource('nextFlight', initialFlight, store => store.flight, 'next'),
 );
 ```
 
@@ -423,9 +405,16 @@ store.getNextFlightAsPatchable()
 ```
 
 `isAvailable` means that the selected root currently contains a valid link with
-the configured relation. Removing the link resets the linked resource to its
-initial value. A change to the link URL triggers a new GET and cancels the
-previous reactive request through RxJS `switchMap` behavior.
+the configured relation. Clearing the root or losing the link cancels the active
+GET and restores the initial resource and state. A different link URL cancels
+the active GET and starts a new one.
+
+If a request fails, the resource returns to its initial value, loading ends,
+and the link remains available. Later link changes still load automatically.
+
+A manual reload rejects if its request fails. If a link change, a cleared
+selection, or another reload supersedes the request, the cancelled reload
+resolves without updating the resource.
 
 ## 8. State Mutation Features
 
@@ -436,9 +425,7 @@ the original state. When the original source changes, the linked copy reflects
 the new source value.
 
 ```ts
-withWritableStateCopy(store => ({
-  editableConnection: store.flight.connection,
-}))
+withWritableStateCopy(store => ({ editableConnection: store.flight.connection }))
 ```
 
 Usage:
@@ -458,9 +445,7 @@ This feature is experimental. It behaves like a separate linked copy, but every
 nested node is writable.
 
 ```ts
-withExperimentalDeepWritableStateCopy(store => ({
-  editableConnection: store.flight.connection,
-}))
+withExperimentalDeepWritableStateCopy(store => ({ editableConnection: store.flight.connection }))
 ```
 
 ```ts
@@ -476,9 +461,7 @@ This feature is experimental. It exposes deep writable delegates that patch the
 original store state immediately.
 
 ```ts
-withExperimentalDeepWritableStateDelegate(store => ({
-  editableFlight: store.flight,
-}))
+withExperimentalDeepWritableStateDelegate(store => ({ editableFlight: store.flight }))
 ```
 
 ```ts
@@ -508,15 +491,7 @@ export const SearchStore = signalStore(
       language: 'en',
     },
   }),
-  withDeepWritableStateProjection(store => ({
-    searchForm: {
-      route: {
-        from: store.search.from,
-        to: store.search.to,
-      },
-      travelClass: store.settings.travelClass,
-    },
-  })),
+  withDeepWritableStateProjection(store => ({ searchForm: { route: { from: store.search.from, to: store.search.to }, travelClass: store.settings.travelClass } })),
 );
 ```
 
@@ -562,14 +537,8 @@ Example:
 export const FlightStore = signalStore(
   { providedIn: 'root' },
   withHypermediaResource('flight', initialFlight),
-  withWritableStateCopy(store => ({
-    editableFlight: store.flight,
-  })),
-  withHypermediaAction(
-    'saveFlight',
-    store => store.editableFlight,
-    'update',
-  ),
+  withWritableStateCopy(store => ({ editableFlight: store.flight })),
+  withHypermediaAction('saveFlight', store => store.editableFlight, 'update'),
 );
 ```
 
@@ -637,11 +606,7 @@ Incorrect third argument:
 
 ```ts
 // Incorrect: the third argument is a relation name, not a URL.
-withHypermediaAction(
-  'saveFlight',
-  store => store.flight,
-  '/api/flights/123',
-);
+withHypermediaAction('saveFlight', store => store.flight, '/api/flights/123');
 ```
 
 ### `withHypermediaCollectionAction`
@@ -669,11 +634,7 @@ Default behavior expects each array item to have an `id` of type `string` or
 `number` and treats the entire item as the action resource:
 
 ```ts
-withHypermediaCollectionAction(
-  'deleteFlight',
-  store => store.flights,
-  'delete',
-)
+withHypermediaCollectionAction('deleteFlight', store => store.flights, 'delete')
 ```
 
 Execute one item's action:
@@ -705,15 +666,7 @@ type FlightRow = {
   resource: Flight;
 };
 
-withHypermediaCollectionAction(
-  'saveFlight',
-  store => store.flightRows,
-  'update',
-  {
-    idLookup: row => row.rowKey,
-    resourceLookup: row => row.resource,
-  },
-)
+withHypermediaCollectionAction('saveFlight', store => store.flightRows, 'update', { idLookup: row => row.rowKey, resourceLookup: row => row.resource })
 ```
 
 The object returned by `resourceLookup` supplies both the hypermedia metadata
@@ -848,12 +801,7 @@ provideHateoas(withMetadataProvider(customMetadataProvider));
 
 ```ts
 provideHateoas(
-  withCustomHeaders({
-    headers: {
-      'X-Tenant': 'acme',
-      'X-Client': 'flight-ui',
-    },
-  }),
+  withCustomHeaders({ headers: { 'X-Tenant': 'acme', 'X-Client': 'flight-ui' } }),
 )
 ```
 
@@ -864,10 +812,7 @@ These static headers are added to every request made by the library.
 Defaults:
 
 ```ts
-withAntiForgery({
-  cookieName: 'XSRF-TOKEN',
-  headerName: 'X-XSRF-TOKEN',
-})
+withAntiForgery({ cookieName: 'XSRF-TOKEN', headerName: 'X-XSRF-TOKEN' })
 ```
 
 The header is added to non-GET requests when the configured cookie exists. This
@@ -877,10 +822,7 @@ Custom names:
 
 ```ts
 provideHateoas(
-  withAntiForgery({
-    cookieName: 'AntiForgeryCookie',
-    headerName: 'X-Anti-Forgery-Token',
-  }),
+  withAntiForgery({ cookieName: 'AntiForgeryCookie', headerName: 'X-Anti-Forgery-Token' }),
 )
 ```
 
@@ -889,10 +831,7 @@ provideHateoas(
 Defaults:
 
 ```ts
-withLoginRedirect({
-  loginUrl: '/login',
-  redirectUrlParamName: 'redirectUrl',
-})
+withLoginRedirect({ loginUrl: '/login', redirectUrlParamName: 'redirectUrl' })
 ```
 
 When a library request receives HTTP 401, the browser is redirected to the
@@ -901,10 +840,7 @@ query parameter.
 
 ```ts
 provideHateoas(
-  withLoginRedirect({
-    loginUrl: '/auth/login',
-    redirectUrlParamName: 'returnTo',
-  }),
+  withLoginRedirect({ loginUrl: '/auth/login', redirectUrlParamName: 'returnTo' }),
 )
 ```
 
@@ -977,14 +913,8 @@ props.
 ```ts
 signalStore(
   withHypermediaResource('flight', initialFlight),
-  withWritableStateCopy(store => ({
-    editableFlight: store.flight,
-  })),
-  withHypermediaAction(
-    'saveFlight',
-    store => store.editableFlight,
-    'update',
-  ),
+  withWritableStateCopy(store => ({ editableFlight: store.flight })),
+  withHypermediaAction('saveFlight', store => store.editableFlight, 'update'),
 )
 ```
 
@@ -993,17 +923,8 @@ signalStore(
 ```ts
 signalStore(
   withHypermediaResource('flight', initialFlight),
-  withDeepWritableStateProjection(store => ({
-    flightForm: {
-      origin: store.flight.origin,
-      destination: store.flight.destination,
-    },
-  })),
-  withHypermediaAction(
-    'saveFlight',
-    store => store.flight,
-    'update',
-  ),
+  withDeepWritableStateProjection(store => ({ flightForm: { origin: store.flight.origin, destination: store.flight.destination } })),
+  withHypermediaAction('saveFlight', store => store.flight, 'update'),
 )
 ```
 
@@ -1012,12 +933,7 @@ signalStore(
 ```ts
 signalStore(
   withHypermediaResource('flight', initialFlight),
-  withLinkedHypermediaResource(
-    'nextFlight',
-    initialFlight,
-    store => store.flight,
-    'next',
-  ),
+  withLinkedHypermediaResource('nextFlight', initialFlight, store => store.flight, 'next'),
 )
 ```
 
@@ -1066,31 +982,11 @@ export const initialFlight: Flight = {
 
 export const FlightStore = signalStore(
   { providedIn: 'root' },
-
   withHypermediaResource('flight', initialFlight),
-
-  withLinkedHypermediaResource(
-    'nextFlight',
-    initialFlight,
-    store => store.flight,
-    'next',
-  ),
-
-  withWritableStateCopy(store => ({
-    editableFlight: store.flight,
-  })),
-
-  withHypermediaAction(
-    'saveFlight',
-    store => store.editableFlight,
-    'update',
-  ),
-
-  withHypermediaAction(
-    'deleteFlight',
-    store => store.flight,
-    'delete',
-  ),
+  withLinkedHypermediaResource('nextFlight', initialFlight, store => store.flight, 'next'),
+  withWritableStateCopy(store => ({ editableFlight: store.flight })),
+  withHypermediaAction('saveFlight', store => store.editableFlight, 'update'),
+  withHypermediaAction('deleteFlight', store => store.flight, 'delete'),
 );
 ```
 
